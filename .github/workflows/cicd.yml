@@ -1,137 +1,39 @@
-
-name: Employee Management CI-CD
+name: AWS Authentication Test
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
-  contents: read
   id-token: write
-
-concurrency:
-  group: employee-production
-  cancel-in-progress: false
+  contents: read
 
 jobs:
-
-  build:
-    name: Build and Push Docker Images
+  test:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v4
+      - name: Debug OIDC Identity
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const token = await core.getIDToken('sts.amazonaws.com');
+            const claims = JSON.parse(
+              Buffer.from(token.split('.')[1], 'base64url').toString()
+            );
+            console.log(JSON.stringify({
+              sub: claims.sub,
+              aud: claims.aud,
+              iss: claims.iss,
+              repository: claims.repository,
+              ref: claims.ref
+            }, null, 2));
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::777292570554:role/GitHubActions-Employee-DevOps
           aws-region: ap-south-1
+          retry-max-attempts: 2
 
-      - name: Login to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Build Frontend Image
-        run: |
-          docker build -t 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-frontend:$GITHUB_SHA ./frontend
-
-      - name: Push Frontend Image
-        run: |
-          docker push 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-frontend:$GITHUB_SHA
-
-      - name: Build Backend Image
-        run: |
-          docker build -t 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-backend:$GITHUB_SHA ./backend
-
-      - name: Push Backend Image
-        run: |
-          docker push 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-backend:$GITHUB_SHA
-
-      - name: Build Database Image
-        run: |
-          docker build -t 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-database:$GITHUB_SHA ./database
-
-      - name: Push Database Image
-        run: |
-          docker push 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-database:$GITHUB_SHA
-
-  deploy:
-    name: Deploy to Amazon EKS
-    needs: build
-    runs-on: [self-hosted, linux, x64]
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v4
-
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::777292570554:role/GitHubActions-Employee-DevOps
-          aws-region: ap-south-1
-
-      - name: Configure Kubernetes
-        run: |
-          aws eks update-kubeconfig \
-            --region ap-south-1 \
-            --name employee-devops-eks
-
-      - name: Deploy Backend
-        run: |
-          kubectl set image deployment/backend \
-            backend=777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-backend:$GITHUB_SHA \
-            -n employee-app
-
-      - name: Verify Backend Rolling Update
-        run: |
-          kubectl rollout status deployment/backend \
-            -n employee-app --timeout=300s
-
-      - name: Deploy Frontend
-        run: |
-          kubectl set image deployment/frontend \
-            frontend=777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-frontend:$GITHUB_SHA \
-            -n employee-app
-
-      - name: Verify Frontend Rolling Update
-        run: |
-          kubectl rollout status deployment/frontend \
-            -n employee-app --timeout=300s
-
-      - name: Verify Kubernetes Pods
-        run: |
-          kubectl get pods -n employee-app
-
-      - name: Verify Kubernetes Deployments
-        run: |
-          kubectl get deployments -n employee-app
-
-      - name: Verify Kubernetes Services
-        run: |
-          kubectl get svc -n employee-app
-
-      - name: Verify Persistent Storage
-        run: |
-          kubectl get pvc -n employee-app
-
-      - name: Verify Ingress
-        run: |
-          kubectl get ingress -n employee-app
-
-      - name: Frontend Health Check
-        run: |
-          kubectl exec -n employee-app deployment/frontend -- \
-            wget -qO- http://127.0.0.1/health
-
-      - name: Backend Health Check
-        run: |
-          kubectl exec -n employee-app deployment/frontend -- \
-            wget -qO- http://127.0.0.1/api/health
-
-      - name: Database Connectivity Check
-        run: |
-          kubectl exec -n employee-app deployment/frontend -- \
-            wget -qO- http://127.0.0.1/api/ready
+      - name: Verify AWS Authentication
+        run: aws sts get-caller-identity
