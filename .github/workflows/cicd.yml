@@ -1,3 +1,4 @@
+
 name: Employee Management CI-CD
 
 on:
@@ -14,13 +15,8 @@ concurrency:
   group: employee-production
   cancel-in-progress: false
 
-env:
-  AWS_REGION: ap-south-1
-  ECR_REGISTRY: 777292570554.dkr.ecr.ap-south-1.amazonaws.com
-  EKS_CLUSTER: employee-devops-eks
-  NAMESPACE: employee-app
-
 jobs:
+
   build:
     name: Build and Push Docker Images
     runs-on: ubuntu-latest
@@ -32,26 +28,35 @@ jobs:
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_CICD_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::777292570554:role/GitHubActions-Employee-DevOps
+          aws-region: ap-south-1
 
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build and Push Frontend
+      - name: Build Frontend Image
         run: |
-          docker build -t "$ECR_REGISTRY/employee-frontend:$GITHUB_SHA" ./frontend
-          docker push "$ECR_REGISTRY/employee-frontend:$GITHUB_SHA"
+          docker build -t 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-frontend:$GITHUB_SHA ./frontend
 
-      - name: Build and Push Backend
+      - name: Push Frontend Image
         run: |
-          docker build -t "$ECR_REGISTRY/employee-backend:$GITHUB_SHA" ./backend
-          docker push "$ECR_REGISTRY/employee-backend:$GITHUB_SHA"
+          docker push 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-frontend:$GITHUB_SHA
 
-      - name: Build and Push Database
+      - name: Build Backend Image
         run: |
-          docker build -t "$ECR_REGISTRY/employee-database:$GITHUB_SHA" ./database
-          docker push "$ECR_REGISTRY/employee-database:$GITHUB_SHA"
+          docker build -t 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-backend:$GITHUB_SHA ./backend
+
+      - name: Push Backend Image
+        run: |
+          docker push 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-backend:$GITHUB_SHA
+
+      - name: Build Database Image
+        run: |
+          docker build -t 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-database:$GITHUB_SHA ./database
+
+      - name: Push Database Image
+        run: |
+          docker push 777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-database:$GITHUB_SHA
 
   deploy:
     name: Deploy to Amazon EKS
@@ -71,42 +76,62 @@ jobs:
       - name: Configure Kubernetes
         run: |
           aws eks update-kubeconfig \
-            --region "$AWS_REGION" \
-            --name "$EKS_CLUSTER"
+            --region ap-south-1 \
+            --name employee-devops-eks
 
       - name: Deploy Backend
         run: |
           kubectl set image deployment/backend \
-            backend="$ECR_REGISTRY/employee-backend:$GITHUB_SHA" \
-            -n "$NAMESPACE"
+            backend=777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-backend:$GITHUB_SHA \
+            -n employee-app
 
+      - name: Verify Backend Rolling Update
+        run: |
           kubectl rollout status deployment/backend \
-            -n "$NAMESPACE" --timeout=300s
+            -n employee-app --timeout=300s
 
       - name: Deploy Frontend
         run: |
           kubectl set image deployment/frontend \
-            frontend="$ECR_REGISTRY/employee-frontend:$GITHUB_SHA" \
-            -n "$NAMESPACE"
+            frontend=777292570554.dkr.ecr.ap-south-1.amazonaws.com/employee-frontend:$GITHUB_SHA \
+            -n employee-app
 
+      - name: Verify Frontend Rolling Update
+        run: |
           kubectl rollout status deployment/frontend \
-            -n "$NAMESPACE" --timeout=300s
+            -n employee-app --timeout=300s
 
-      - name: Verify Kubernetes Resources
+      - name: Verify Kubernetes Pods
         run: |
-          kubectl get pods -n "$NAMESPACE"
-          kubectl get deployments -n "$NAMESPACE"
-          kubectl get services -n "$NAMESPACE"
-          kubectl get ingress -n "$NAMESPACE"
-          kubectl get pvc -n "$NAMESPACE"
+          kubectl get pods -n employee-app
 
-      - name: Application Health Checks
+      - name: Verify Kubernetes Deployments
         run: |
-          kubectl exec -n "$NAMESPACE" deployment/frontend -- \
+          kubectl get deployments -n employee-app
+
+      - name: Verify Kubernetes Services
+        run: |
+          kubectl get svc -n employee-app
+
+      - name: Verify Persistent Storage
+        run: |
+          kubectl get pvc -n employee-app
+
+      - name: Verify Ingress
+        run: |
+          kubectl get ingress -n employee-app
+
+      - name: Frontend Health Check
+        run: |
+          kubectl exec -n employee-app deployment/frontend -- \
             wget -qO- http://127.0.0.1/health
 
-          kubectl exec -n "$NAMESPACE" deployment/frontend -- \
+      - name: Backend Health Check
+        run: |
+          kubectl exec -n employee-app deployment/frontend -- \
             wget -qO- http://127.0.0.1/api/health
 
-          kubectl exec -n "$NAMESPACE" deployment/frontend -- \
+      - name: Database Connectivity Check
+        run: |
+          kubectl exec -n employee-app deployment/frontend -- \
             wget -qO- http://127.0.0.1/api/ready
