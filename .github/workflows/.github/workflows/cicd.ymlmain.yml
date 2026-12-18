@@ -1,0 +1,96 @@
+mkdir -p .github/workflows
+
+cat > .github/workflows/cicd.yml <<'EOF'
+name: Employee Management CI-CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: employee-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REGISTRY: 777292570554.dkr.ecr.ap-south-1.amazonaws.com
+  EKS_CLUSTER: employee-devops-eks
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_CICD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Docker images
+        run: |
+          for app in frontend backend database; do
+            docker build \
+              -t "$ECR_REGISTRY/employee-$app:$GITHUB_SHA" \
+              "./$app"
+
+            docker push \
+              "$ECR_REGISTRY/employee-$app:$GITHUB_SHA"
+          done
+
+  deploy:
+    needs: build
+    runs-on: [self-hosted, linux, x64]
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_CICD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure Kubernetes
+        run: |
+          aws eks update-kubeconfig \
+            --region "$AWS_REGION" \
+            --name "$EKS_CLUSTER"
+
+      - name: Deploy application
+        run: |
+          kubectl set image deployment/backend \
+            backend="$ECR_REGISTRY/employee-backend:$GITHUB_SHA" \
+            -n employee-app
+
+          kubectl rollout status deployment/backend \
+            -n employee-app --timeout=300s
+
+          kubectl set image deployment/frontend \
+            frontend="$ECR_REGISTRY/employee-frontend:$GITHUB_SHA" \
+            -n employee-app
+
+          kubectl rollout status deployment/frontend \
+            -n employee-app --timeout=300s
+
+      - name: Verify application health
+        run: |
+          kubectl get pods -n employee-app
+
+          kubectl exec -n employee-app deployment/frontend -- \
+            wget -qO- http://127.0.0.1/api/health
+
+          kubectl exec -n employee-app deployment/frontend -- \
+            wget -qO- http://127.0.0.1/api/ready
+EOF
