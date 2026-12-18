@@ -1,0 +1,112 @@
+name: Employee Management CI-CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: employee-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REGISTRY: 777292570554.dkr.ecr.ap-south-1.amazonaws.com
+  EKS_CLUSTER: employee-devops-eks
+  NAMESPACE: employee-app
+
+jobs:
+  build:
+    name: Build and Push Docker Images
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_CICD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and Push Frontend
+        run: |
+          docker build -t "$ECR_REGISTRY/employee-frontend:$GITHUB_SHA" ./frontend
+          docker push "$ECR_REGISTRY/employee-frontend:$GITHUB_SHA"
+
+      - name: Build and Push Backend
+        run: |
+          docker build -t "$ECR_REGISTRY/employee-backend:$GITHUB_SHA" ./backend
+          docker push "$ECR_REGISTRY/employee-backend:$GITHUB_SHA"
+
+      - name: Build and Push Database
+        run: |
+          docker build -t "$ECR_REGISTRY/employee-database:$GITHUB_SHA" ./database
+          docker push "$ECR_REGISTRY/employee-database:$GITHUB_SHA"
+
+  deploy:
+    name: Deploy to Amazon EKS
+    needs: build
+    runs-on: [self-hosted, linux, x64]
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_CICD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure Kubernetes
+        run: |
+          aws eks update-kubeconfig \
+            --region "$AWS_REGION" \
+            --name "$EKS_CLUSTER"
+
+      - name: Deploy Backend
+        run: |
+          kubectl set image deployment/backend \
+            backend="$ECR_REGISTRY/employee-backend:$GITHUB_SHA" \
+            -n "$NAMESPACE"
+
+          kubectl rollout status deployment/backend \
+            -n "$NAMESPACE" --timeout=300s
+
+      - name: Deploy Frontend
+        run: |
+          kubectl set image deployment/frontend \
+            frontend="$ECR_REGISTRY/employee-frontend:$GITHUB_SHA" \
+            -n "$NAMESPACE"
+
+          kubectl rollout status deployment/frontend \
+            -n "$NAMESPACE" --timeout=300s
+
+      - name: Verify Kubernetes Resources
+        run: |
+          kubectl get pods -n "$NAMESPACE"
+          kubectl get deployments -n "$NAMESPACE"
+          kubectl get services -n "$NAMESPACE"
+          kubectl get ingress -n "$NAMESPACE"
+          kubectl get pvc -n "$NAMESPACE"
+
+      - name: Application Health Checks
+        run: |
+          kubectl exec -n "$NAMESPACE" deployment/frontend -- \
+            wget -qO- http://127.0.0.1/health
+
+          kubectl exec -n "$NAMESPACE" deployment/frontend -- \
+            wget -qO- http://127.0.0.1/api/health
+
+          kubectl exec -n "$NAMESPACE" deployment/frontend -- \
+            wget -qO- http://127.0.0.1/api/ready
